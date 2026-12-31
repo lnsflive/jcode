@@ -245,6 +245,55 @@ describe("jcode pair", () => {
     ),
   );
 
+  it.effect("pairs through the publicUrl setting instead of the bound address", () =>
+    withDescriptorServer((origin) =>
+      Effect.gen(function* () {
+        const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jcode-pair-test-"));
+        const port = Number(new URL(origin).port);
+        const statePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
+        yield* persistServerRuntimeState({
+          path: statePath,
+          state: yield* makePersistedServerRuntimeState({
+            config: { host: "127.0.0.1", devUrl: undefined },
+            port,
+          }),
+        });
+        const settingsPath = NodePath.join(baseDir, "userdata", "settings.json");
+        NodeFS.writeFileSync(
+          settingsPath,
+          JSON.stringify({ publicUrl: "https://jcode.example.com/some/path" }),
+        );
+
+        const output = yield* captureStdout(runCli(["pair", "--base-dir", baseDir]));
+
+        assert.include(output, "Pairing URL: https://jcode.example.com/pair#token=");
+        assert.notInclude(output, "only reachable from this machine");
+
+        NodeFS.writeFileSync(
+          settingsPath,
+          JSON.stringify({ publicUrl: "ftp://jcode.example.com" }),
+        );
+        const fallback = yield* captureStdout(runCli(["pair", "--base-dir", baseDir]));
+        assert.include(fallback, `Pairing URL: ${origin}/pair#token=`);
+      }),
+    ).pipe(
+      Effect.provide(NodeServices.layer),
+      Effect.provideService(HostProcess.Environment, {
+        ...process.env,
+        [SERVICE_LAUNCHER_CONTEXT_ENV]: JSON.stringify({
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          childVersion: packageJson.version,
+        }),
+      }),
+      Effect.provideService(ServiceLauncherClient.ServiceLauncherHostProcess, {
+        connected: false,
+        send: () => false,
+        on: () => undefined,
+        off: () => undefined,
+      }),
+    ),
+  );
+
   it.effect("pairs through the recorded dev web URL for dev servers", () =>
     withDescriptorServer((origin) =>
       Effect.gen(function* () {

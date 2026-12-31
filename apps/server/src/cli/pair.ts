@@ -20,6 +20,7 @@ import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as References from "effect/References";
@@ -147,6 +148,30 @@ const resolveDirectPairingBaseUrl = (state: PersistedServerRuntimeState): string
   resolveHeadlessConnectionString(state.host, state.port, {
     privateNetworkOnly: state.privateNetworkOnly,
   });
+
+/**
+ * The `publicUrl` setting, when it names an http(s) address. The server's own settings reader
+ * needs its full runtime, so read the one key here; a missing or unreadable file means unset.
+ */
+const PublicUrlSetting = Schema.fromJsonString(
+  Schema.Struct({ publicUrl: Schema.optionalKey(Schema.String) }),
+);
+const decodePublicUrlSetting = Schema.decodeUnknownOption(PublicUrlSetting);
+
+const httpOrigin = (value: string): string | undefined => {
+  if (!URL.canParse(value)) return undefined;
+  const url = new URL(value);
+  return url.protocol === "https:" || url.protocol === "http:" ? url.origin : undefined;
+};
+
+export const readPublicPairingBaseUrl = Effect.fn(function* (settingsPath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const contents = yield* fs.readFileString(settingsPath).pipe(Effect.orElseSucceed(() => ""));
+  return Option.match(decodePublicUrlSetting(contents), {
+    onNone: () => undefined,
+    onSome: (settings) => httpOrigin(settings.publicUrl?.trim() ?? ""),
+  });
+});
 
 export class DevServerNotProxiableError extends Schema.TaggedError<DevServerNotProxiableError>()(
   "DevServerNotProxiableError",
@@ -497,7 +522,9 @@ export const pairCommand = Command.make("pair", {
         });
       }
 
+      const config = yield* makePairServerConfig({ target, logLevel });
       const notes: Array<string> = [];
+      const publicBaseUrl = yield* readPublicPairingBaseUrl(config.settingsPath);
       let pairingBaseUrl: string;
       if (flags.tailscale) {
         const resolved = yield* resolveTailscalePairingBase({
@@ -506,6 +533,8 @@ export const pairCommand = Command.make("pair", {
         });
         pairingBaseUrl = resolved.baseUrl;
         notes.push(...resolved.notes);
+      } else if (publicBaseUrl !== undefined && target.state.devUrl === undefined) {
+        pairingBaseUrl = publicBaseUrl;
       } else {
         pairingBaseUrl = resolveDirectPairingBaseUrl(target.state);
         if (isLoopbackHost(new URL(pairingBaseUrl).hostname)) {
@@ -524,7 +553,6 @@ export const pairCommand = Command.make("pair", {
         }
       }
 
-      const config = yield* makePairServerConfig({ target, logLevel });
       const issued = yield* mintPairingLink({
         config,
         scopes: flags.scopes,
