@@ -245,6 +245,88 @@ describe("jcode pair", () => {
     ),
   );
 
+  it.effect("pairs through the publicUrl setting when it answers as this server", () =>
+    withDescriptorServer((origin) =>
+      withDescriptorServer((publicOrigin) =>
+        withDescriptorServer(
+          (otherOrigin) =>
+            Effect.gen(function* () {
+              // Answers for the right server only through a redirect to it.
+              const redirector = NodeHttp.createServer((_request, response) => {
+                response.writeHead(302, {
+                  location: `${publicOrigin}/.well-known/jcode/environment`,
+                });
+                response.end();
+              });
+              yield* Effect.callback<void>((resume) => {
+                redirector.listen(0, "127.0.0.1", () => resume(Effect.void));
+              });
+              yield* Effect.addFinalizer(() => Effect.sync(() => redirector.close()));
+              const redirectAddress = redirector.address();
+              const redirectOrigin = `http://127.0.0.1:${String(
+                redirectAddress !== null && typeof redirectAddress !== "string"
+                  ? redirectAddress.port
+                  : 0,
+              )}`;
+              const baseDir = NodeFS.mkdtempSync(
+                NodePath.join(NodeOS.tmpdir(), "jcode-pair-test-"),
+              );
+              const port = Number(new URL(origin).port);
+              const statePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
+              yield* persistServerRuntimeState({
+                path: statePath,
+                state: yield* makePersistedServerRuntimeState({
+                  config: { host: "127.0.0.1", devUrl: undefined },
+                  port,
+                }),
+              });
+              const settingsPath = NodePath.join(baseDir, "userdata", "settings.json");
+              const pairWith = (contents: string) => {
+                NodeFS.writeFileSync(settingsPath, contents);
+                return captureStdout(runCli(["pair", "--base-dir", baseDir]));
+              };
+
+              // The settings file allows comments and trailing commas.
+              const output = yield* pairWith(
+                `{\n  // tunnel\n  "publicUrl": "${publicOrigin}/some/path",\n}\n`,
+              );
+              assert.include(output, `Pairing URL: ${publicOrigin}/pair#token=`);
+              assert.notInclude(output, "only reachable from this machine");
+
+              const other = yield* pairWith(JSON.stringify({ publicUrl: otherOrigin }));
+              assert.include(other, `Pairing URL: ${origin}/pair#token=`);
+              assert.include(other, `(${otherOrigin}) does not answer as this server`);
+
+              const redirected = yield* pairWith(JSON.stringify({ publicUrl: redirectOrigin }));
+              assert.include(redirected, `Pairing URL: ${origin}/pair#token=`);
+              assert.include(redirected, `(${redirectOrigin}) does not answer as this server`);
+
+              const invalid = yield* pairWith(JSON.stringify({ publicUrl: "ftp://example.com" }));
+              assert.include(invalid, `Pairing URL: ${origin}/pair#token=`);
+              assert.notInclude(invalid, "does not answer as this server");
+            }).pipe(Effect.scoped),
+          "127.0.0.1",
+          { ...testDescriptor, environmentId: "another-environment" },
+        ),
+      ),
+    ).pipe(
+      Effect.provide(NodeServices.layer),
+      Effect.provideService(HostProcess.Environment, {
+        ...process.env,
+        [SERVICE_LAUNCHER_CONTEXT_ENV]: JSON.stringify({
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          childVersion: packageJson.version,
+        }),
+      }),
+      Effect.provideService(ServiceLauncherClient.ServiceLauncherHostProcess, {
+        connected: false,
+        send: () => false,
+        on: () => undefined,
+        off: () => undefined,
+      }),
+    ),
+  );
+
   it.effect("pairs through the recorded dev web URL for dev servers", () =>
     withDescriptorServer((origin) =>
       Effect.gen(function* () {
