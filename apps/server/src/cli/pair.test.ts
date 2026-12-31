@@ -251,6 +251,23 @@ describe("jcode pair", () => {
         withDescriptorServer(
           (otherOrigin) =>
             Effect.gen(function* () {
+              // Answers for the right server only through a redirect to it.
+              const redirector = NodeHttp.createServer((_request, response) => {
+                response.writeHead(302, {
+                  location: `${publicOrigin}/.well-known/jcode/environment`,
+                });
+                response.end();
+              });
+              yield* Effect.callback<void>((resume) => {
+                redirector.listen(0, "127.0.0.1", () => resume(Effect.void));
+              });
+              yield* Effect.addFinalizer(() => Effect.sync(() => redirector.close()));
+              const redirectAddress = redirector.address();
+              const redirectOrigin = `http://127.0.0.1:${String(
+                redirectAddress !== null && typeof redirectAddress !== "string"
+                  ? redirectAddress.port
+                  : 0,
+              )}`;
               const baseDir = NodeFS.mkdtempSync(
                 NodePath.join(NodeOS.tmpdir(), "jcode-pair-test-"),
               );
@@ -280,10 +297,14 @@ describe("jcode pair", () => {
               assert.include(other, `Pairing URL: ${origin}/pair#token=`);
               assert.include(other, `(${otherOrigin}) does not answer as this server`);
 
+              const redirected = yield* pairWith(JSON.stringify({ publicUrl: redirectOrigin }));
+              assert.include(redirected, `Pairing URL: ${origin}/pair#token=`);
+              assert.include(redirected, `(${redirectOrigin}) does not answer as this server`);
+
               const invalid = yield* pairWith(JSON.stringify({ publicUrl: "ftp://example.com" }));
               assert.include(invalid, `Pairing URL: ${origin}/pair#token=`);
               assert.notInclude(invalid, "does not answer as this server");
-            }),
+            }).pipe(Effect.scoped),
           "127.0.0.1",
           { ...testDescriptor, environmentId: "another-environment" },
         ),

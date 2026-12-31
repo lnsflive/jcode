@@ -529,7 +529,12 @@ export const pairCommand = Command.make("pair", {
       if (!flags.tailscale && target.state.devUrl === undefined) {
         const configured = yield* readPublicPairingBaseUrl(config.settingsPath);
         if (configured !== undefined) {
-          const probed = yield* probeEnvironmentDescriptor(configured);
+          // A redirect could answer for another origin, and a stalled body must not block pairing.
+          const probed = yield* probeEnvironmentDescriptor(configured).pipe(
+            Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+            Effect.timeoutOption(PAIR_PROBE_TIMEOUT),
+            Effect.map(Option.getOrElse(() => ({ _tag: "unreachable" }) as const)),
+          );
           if (
             probed._tag === "descriptor" &&
             probed.descriptor.environmentId === target.descriptor.environmentId
