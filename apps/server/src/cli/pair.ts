@@ -9,6 +9,7 @@ import { resolveWorktreeJCodeHome } from "@lnsflive/shared/devHome";
 import * as HostProcess from "@lnsflive/shared/HostProcess";
 import { DEFAULT_SIGNAL_EXPORT } from "@lnsflive/shared/observability";
 import * as OtelEnvironment from "@lnsflive/shared/otelEnvironment";
+import { fromLenientJson } from "@lnsflive/shared/schemaJson";
 import {
   buildTailscaleHttpsBaseUrl,
   DEFAULT_TAILSCALE_SERVE_PORT,
@@ -153,10 +154,9 @@ const resolveDirectPairingBaseUrl = (state: PersistedServerRuntimeState): string
  * The `publicUrl` setting, when it names an http(s) address. The server's own settings reader
  * needs its full runtime, so read the one key here; a missing or unreadable file means unset.
  */
-const PublicUrlSetting = Schema.fromJsonString(
-  Schema.Struct({ publicUrl: Schema.optionalKey(Schema.String) }),
+const decodePublicUrlSetting = Schema.decodeUnknownOption(
+  fromLenientJson(Schema.Struct({ publicUrl: Schema.optionalKey(Schema.String) })),
 );
-const decodePublicUrlSetting = Schema.decodeUnknownOption(PublicUrlSetting);
 
 const httpOrigin = (value: string): string | undefined => {
   if (!URL.canParse(value)) return undefined;
@@ -164,7 +164,7 @@ const httpOrigin = (value: string): string | undefined => {
   return url.protocol === "https:" || url.protocol === "http:" ? url.origin : undefined;
 };
 
-export const readPublicPairingBaseUrl = Effect.fn(function* (settingsPath: string) {
+const readPublicPairingBaseUrl = Effect.fn(function* (settingsPath: string) {
   const fs = yield* FileSystem.FileSystem;
   const contents = yield* fs.readFileString(settingsPath).pipe(Effect.orElseSucceed(() => ""));
   return Option.match(decodePublicUrlSetting(contents), {
@@ -524,7 +524,24 @@ export const pairCommand = Command.make("pair", {
 
       const config = yield* makePairServerConfig({ target, logLevel });
       const notes: Array<string> = [];
-      const publicBaseUrl = yield* readPublicPairingBaseUrl(config.settingsPath);
+      // A link to another server would hand it this server's pairing token.
+      let publicPairingBaseUrl: string | undefined;
+      if (!flags.tailscale && target.state.devUrl === undefined) {
+        const configured = yield* readPublicPairingBaseUrl(config.settingsPath);
+        if (configured !== undefined) {
+          const probed = yield* probeEnvironmentDescriptor(configured);
+          if (
+            probed._tag === "descriptor" &&
+            probed.descriptor.environmentId === target.descriptor.environmentId
+          ) {
+            publicPairingBaseUrl = configured;
+          } else {
+            notes.push(
+              `The publicUrl setting (${configured}) does not answer as this server, so this link uses the server's own address.`,
+            );
+          }
+        }
+      }
       let pairingBaseUrl: string;
       if (flags.tailscale) {
         const resolved = yield* resolveTailscalePairingBase({
@@ -533,8 +550,8 @@ export const pairCommand = Command.make("pair", {
         });
         pairingBaseUrl = resolved.baseUrl;
         notes.push(...resolved.notes);
-      } else if (publicBaseUrl !== undefined && target.state.devUrl === undefined) {
-        pairingBaseUrl = publicBaseUrl;
+      } else if (publicPairingBaseUrl !== undefined) {
+        pairingBaseUrl = publicPairingBaseUrl;
       } else {
         pairingBaseUrl = resolveDirectPairingBaseUrl(target.state);
         if (isLoopbackHost(new URL(pairingBaseUrl).hostname)) {

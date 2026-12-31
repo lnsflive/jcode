@@ -245,37 +245,49 @@ describe("jcode pair", () => {
     ),
   );
 
-  it.effect("pairs through the publicUrl setting instead of the bound address", () =>
+  it.effect("pairs through the publicUrl setting when it answers as this server", () =>
     withDescriptorServer((origin) =>
-      Effect.gen(function* () {
-        const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jcode-pair-test-"));
-        const port = Number(new URL(origin).port);
-        const statePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
-        yield* persistServerRuntimeState({
-          path: statePath,
-          state: yield* makePersistedServerRuntimeState({
-            config: { host: "127.0.0.1", devUrl: undefined },
-            port,
-          }),
-        });
-        const settingsPath = NodePath.join(baseDir, "userdata", "settings.json");
-        NodeFS.writeFileSync(
-          settingsPath,
-          JSON.stringify({ publicUrl: "https://jcode.example.com/some/path" }),
-        );
+      withDescriptorServer((publicOrigin) =>
+        withDescriptorServer(
+          (otherOrigin) =>
+            Effect.gen(function* () {
+              const baseDir = NodeFS.mkdtempSync(
+                NodePath.join(NodeOS.tmpdir(), "jcode-pair-test-"),
+              );
+              const port = Number(new URL(origin).port);
+              const statePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
+              yield* persistServerRuntimeState({
+                path: statePath,
+                state: yield* makePersistedServerRuntimeState({
+                  config: { host: "127.0.0.1", devUrl: undefined },
+                  port,
+                }),
+              });
+              const settingsPath = NodePath.join(baseDir, "userdata", "settings.json");
+              const pairWith = (contents: string) => {
+                NodeFS.writeFileSync(settingsPath, contents);
+                return captureStdout(runCli(["pair", "--base-dir", baseDir]));
+              };
 
-        const output = yield* captureStdout(runCli(["pair", "--base-dir", baseDir]));
+              // The settings file allows comments and trailing commas.
+              const output = yield* pairWith(
+                `{\n  // tunnel\n  "publicUrl": "${publicOrigin}/some/path",\n}\n`,
+              );
+              assert.include(output, `Pairing URL: ${publicOrigin}/pair#token=`);
+              assert.notInclude(output, "only reachable from this machine");
 
-        assert.include(output, "Pairing URL: https://jcode.example.com/pair#token=");
-        assert.notInclude(output, "only reachable from this machine");
+              const other = yield* pairWith(JSON.stringify({ publicUrl: otherOrigin }));
+              assert.include(other, `Pairing URL: ${origin}/pair#token=`);
+              assert.include(other, `(${otherOrigin}) does not answer as this server`);
 
-        NodeFS.writeFileSync(
-          settingsPath,
-          JSON.stringify({ publicUrl: "ftp://jcode.example.com" }),
-        );
-        const fallback = yield* captureStdout(runCli(["pair", "--base-dir", baseDir]));
-        assert.include(fallback, `Pairing URL: ${origin}/pair#token=`);
-      }),
+              const invalid = yield* pairWith(JSON.stringify({ publicUrl: "ftp://example.com" }));
+              assert.include(invalid, `Pairing URL: ${origin}/pair#token=`);
+              assert.notInclude(invalid, "does not answer as this server");
+            }),
+          "127.0.0.1",
+          { ...testDescriptor, environmentId: "another-environment" },
+        ),
+      ),
     ).pipe(
       Effect.provide(NodeServices.layer),
       Effect.provideService(HostProcess.Environment, {
