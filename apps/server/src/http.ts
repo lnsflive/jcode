@@ -633,7 +633,10 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       }
     }
     const fileInfo = opened.info;
-    const mimeType = Option.getOrElse(Mime.getType(filePath), () => "application/octet-stream");
+    const mimeType = Option.getOrElse(Mime.getType(filePath), () =>
+      // Mime has no entry for .ico; a proxy that adds nosniff would otherwise drop the tab icon.
+      path.extname(filePath).toLowerCase() === ".ico" ? "image/x-icon" : "application/octet-stream",
+    );
     const isHtml = mimeType === "text/html";
 
     // A hash-like name is not enough: custom static files can use the same naming pattern.

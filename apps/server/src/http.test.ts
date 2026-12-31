@@ -209,6 +209,28 @@ it.layer(
     }),
   );
 
+  it.effect("serves the tab icon as an image", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "jcode-static-icon-" });
+      yield* fs.writeFile(path.join(staticDir, "favicon.ico"), new Uint8Array([0, 0, 1, 0]));
+      yield* fs.writeFile(path.join(staticDir, "FAVICON.ICO"), new Uint8Array([0, 0, 1, 0]));
+      yield* fs.writeFile(path.join(staticDir, "data.unknownext"), new Uint8Array([1]));
+      const request = yield* makeStaticRequest(staticDir);
+
+      for (const method of ["GET", "HEAD"] as const) {
+        const icon = yield* request("/favicon.ico", { method });
+        expect(icon.status).toBe(200);
+        expect(icon.headers["content-type"]).toBe("image/x-icon");
+      }
+      expect((yield* request("/FAVICON.ICO")).headers["content-type"]).toBe("image/x-icon");
+      expect((yield* request("/data.unknownext")).headers["content-type"]).toBe(
+        "application/octet-stream",
+      );
+    }),
+  );
+
   it.effect("serves static files without handles and skips fallback reads for HEAD and 304", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
